@@ -6,7 +6,8 @@ import type {
   StatisticalTechnique,
 } from '../types/analytics.ts';
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const PRIMARY_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_TIMEOUT_MS = 55000;
 
 const ANALYSIS_RESPONSE_SCHEMA = {
@@ -400,10 +401,12 @@ STRICT NON-NEGOTIABLE RULES:
 function isRetryableError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();
+  if (msg.includes('free_tier_requests') || msg.includes('perday')) {
+    return false;
+  }
   return (
     msg.includes('429') ||
     msg.includes('rate limit') ||
-    msg.includes('quota') ||
     msg.includes('timeout') ||
     msg.includes('timed out') ||
     msg.includes('503') ||
@@ -414,9 +417,25 @@ function isRetryableError(err: unknown): boolean {
   );
 }
 
+function isFallbackEligibleError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('timed out') ||
+    msg.includes('timeout')
+  );
+}
+
 async function callGeminiOnce(
   ai: GoogleGenAI,
   payload: AnalyzeRequestPayload,
+  modelName: string,
 ): Promise<GeminiAnalysisResult> {
   const userPromptPayload = {
     instructions:
@@ -439,21 +458,31 @@ async function callGeminiOnce(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error('Gemini analysis timed out after 55 seconds.'));
+      reject(new Error(`Gemini analysis timed out after 55 seconds (${modelName}).`));
     }, GEMINI_TIMEOUT_MS);
   });
+
+  const config: {
+    systemInstruction: string;
+    thinkingConfig?: { thinkingLevel: ThinkingLevel };
+    responseMimeType: string;
+    responseSchema: typeof ANALYSIS_RESPONSE_SCHEMA;
+  } = {
+    systemInstruction: buildSystemInstruction(),
+    responseMimeType: 'application/json',
+    responseSchema: ANALYSIS_RESPONSE_SCHEMA,
+  };
+
+  if (modelName === PRIMARY_MODEL) {
+    config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+  }
 
   try {
     const response = await Promise.race([
       ai.models.generateContent({
-        model: GEMINI_MODEL,
+        model: modelName,
         contents: JSON.stringify(userPromptPayload),
-        config: {
-          systemInstruction: buildSystemInstruction(),
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          responseMimeType: 'application/json',
-          responseSchema: ANALYSIS_RESPONSE_SCHEMA,
-        },
+        config,
       }),
       timeoutPromise,
     ]);
@@ -517,16 +546,32 @@ export async function runGeminiDatasetAnalysis(
   });
 
   try {
-    return await callGeminiOnce(ai, payload);
+    return await callGeminiOnce(ai, payload, PRIMARY_MODEL);
   } catch (firstErr) {
     if (isRetryableError(firstErr)) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await new Promise((resolve) => setTimeout(resolve, 1200));
       try {
-        return await callGeminiOnce(ai, payload);
-      } catch (secondErr) {
-        throw extractReadableError(secondErr);
+        return await callGeminiOnce(ai, payload, PRIMARY_MODEL);
+      } catch (retryErr) {
+        if (isFallbackEligibleError(retryErr)) {
+          try {
+            return await callGeminiOnce(ai, payload, FALLBACK_MODEL);
+          } catch (fallbackErr) {
+            throw extractReadableError(fallbackErr);
+          }
+        }
+        throw extractReadableError(retryErr);
       }
     }
+
+    if (isFallbackEligibleError(firstErr)) {
+      try {
+        return await callGeminiOnce(ai, payload, FALLBACK_MODEL);
+      } catch (fallbackErr) {
+        throw extractReadableError(fallbackErr);
+      }
+    }
+
     throw extractReadableError(firstErr);
   }
 }

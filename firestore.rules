@@ -1,0 +1,300 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all unspecified paths by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isOwner(ownerUid) {
+      return isVerifiedUser() &&
+        request.auth.uid == ownerUid;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.displayName is string &&
+        data.displayName.size() <= 120 &&
+        data.email is string &&
+        data.email.size() >= 1 &&
+        data.email.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProfileMap(profile) {
+      return profile is map &&
+        profile.keys().hasAll([
+          'fileName',
+          'fileSizeBytes',
+          'rowCount',
+          'columnCount',
+          'duplicateRowCount',
+          'headerNormalizationNotes',
+          'previewRows',
+          'columns',
+          'correlationMatrix',
+          'highCorrelationPairs',
+          'qualityFlags'
+        ]) &&
+        profile.keys().hasOnly([
+          'fileName',
+          'sheetName',
+          'fileSizeBytes',
+          'rowCount',
+          'columnCount',
+          'duplicateRowCount',
+          'headerNormalizationNotes',
+          'previewRows',
+          'columns',
+          'correlationMatrix',
+          'highCorrelationPairs',
+          'qualityFlags'
+        ]) &&
+        profile.fileName is string &&
+        profile.fileName.size() >= 1 &&
+        profile.fileName.size() <= 200 &&
+        (!('sheetName' in profile) || (profile.sheetName is string && profile.sheetName.size() <= 120)) &&
+        profile.fileSizeBytes is int &&
+        profile.fileSizeBytes >= 0 &&
+        profile.rowCount is int &&
+        profile.rowCount >= 1 &&
+        profile.columnCount is int &&
+        profile.columnCount >= 1 &&
+        profile.duplicateRowCount is int &&
+        profile.duplicateRowCount >= 0 &&
+        profile.headerNormalizationNotes is list &&
+        profile.headerNormalizationNotes.size() <= 20 &&
+        (profile.headerNormalizationNotes.size() == 0 || profile.headerNormalizationNotes[0] is string) &&
+        profile.previewRows is list &&
+        profile.previewRows.size() <= 10 &&
+        (profile.previewRows.size() == 0 || profile.previewRows[0] is map) &&
+        profile.columns is list &&
+        profile.columns.size() >= 1 &&
+        profile.columns.size() <= 250 &&
+        profile.columns[0] is map &&
+        profile.correlationMatrix is map &&
+        profile.correlationMatrix.keys().hasAll(['columns', 'flatMatrix']) &&
+        profile.correlationMatrix.keys().hasOnly(['columns', 'flatMatrix']) &&
+        profile.correlationMatrix.columns is list &&
+        profile.correlationMatrix.columns.size() <= 25 &&
+        (profile.correlationMatrix.columns.size() == 0 || profile.correlationMatrix.columns[0] is string) &&
+        profile.correlationMatrix.flatMatrix is list &&
+        profile.correlationMatrix.flatMatrix.size() <= 625 &&
+        (profile.correlationMatrix.flatMatrix.size() == 0 || profile.correlationMatrix.flatMatrix[0] is number) &&
+        profile.highCorrelationPairs is list &&
+        profile.highCorrelationPairs.size() <= 60 &&
+        (profile.highCorrelationPairs.size() == 0 || profile.highCorrelationPairs[0] is map) &&
+        profile.qualityFlags is list &&
+        profile.qualityFlags.size() <= 50 &&
+        (profile.qualityFlags.size() == 0 || profile.qualityFlags[0] is map);
+    }
+
+    function isValidAnalysisMap(analysis, hasAi) {
+      return analysis is map &&
+        (
+          (!hasAi && analysis.keys().size() == 0) ||
+          (
+            hasAi &&
+            analysis.keys().hasAll([
+              'datasetSummary',
+              'likelyBusinessDomain',
+              'objectives',
+              'statisticalTechniques',
+              'businessApplications',
+              'expectedOutcomes',
+              'limitations'
+            ]) &&
+            analysis.keys().hasOnly([
+              'datasetSummary',
+              'likelyBusinessDomain',
+              'businessQuestionAddressed',
+              'objectives',
+              'statisticalTechniques',
+              'businessApplications',
+              'expectedOutcomes',
+              'limitations',
+              'validationWarnings'
+            ]) &&
+            analysis.datasetSummary is string &&
+            analysis.datasetSummary.size() <= 6000 &&
+            analysis.likelyBusinessDomain is string &&
+            analysis.likelyBusinessDomain.size() <= 200 &&
+            (!('businessQuestionAddressed' in analysis) || (analysis.businessQuestionAddressed is string && analysis.businessQuestionAddressed.size() <= 2000)) &&
+            analysis.objectives is list &&
+            analysis.objectives.size() <= 20 &&
+            (analysis.objectives.size() == 0 || analysis.objectives[0] is map) &&
+            analysis.statisticalTechniques is list &&
+            analysis.statisticalTechniques.size() <= 40 &&
+            (analysis.statisticalTechniques.size() == 0 || analysis.statisticalTechniques[0] is map) &&
+            analysis.businessApplications is list &&
+            analysis.businessApplications.size() <= 30 &&
+            (analysis.businessApplications.size() == 0 || analysis.businessApplications[0] is string) &&
+            analysis.expectedOutcomes is list &&
+            analysis.expectedOutcomes.size() <= 30 &&
+            (analysis.expectedOutcomes.size() == 0 || analysis.expectedOutcomes[0] is string) &&
+            analysis.limitations is list &&
+            analysis.limitations.size() <= 30 &&
+            (analysis.limitations.size() == 0 || analysis.limitations[0] is string) &&
+            (!('validationWarnings' in analysis) || (analysis.validationWarnings is list && analysis.validationWarnings.size() <= 20 && (analysis.validationWarnings.size() == 0 || analysis.validationWarnings[0] is string)))
+          )
+        );
+    }
+
+    function isValidSavedAnalysis(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'fileName',
+          'sheetName',
+          'rowCount',
+          'columnCount',
+          'duplicateRowCount',
+          'businessQuestion',
+          'hasAiAnalysis',
+          'likelyBusinessDomain',
+          'profile',
+          'analysis',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'fileName',
+          'sheetName',
+          'rowCount',
+          'columnCount',
+          'duplicateRowCount',
+          'businessQuestion',
+          'hasAiAnalysis',
+          'likelyBusinessDomain',
+          'profile',
+          'analysis',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.fileName is string &&
+        data.fileName.size() >= 1 &&
+        data.fileName.size() <= 200 &&
+        data.sheetName is string &&
+        data.sheetName.size() <= 120 &&
+        data.rowCount is int &&
+        data.rowCount >= 1 &&
+        data.columnCount is int &&
+        data.columnCount >= 1 &&
+        data.duplicateRowCount is int &&
+        data.duplicateRowCount >= 0 &&
+        data.businessQuestion is string &&
+        data.businessQuestion.size() <= 1000 &&
+        data.hasAiAnalysis is bool &&
+        data.likelyBusinessDomain is string &&
+        data.likelyBusinessDomain.size() <= 200 &&
+        isValidProfileMap(data.profile) &&
+        isValidAnalysisMap(data.analysis, data.hasAiAnalysis) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Private User Profile (PII isolated strictly to owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // Saved Dataset Analyses (strictly owner-scoped)
+    match /analyses/{analysisId} {
+      allow get: if isValidId(analysisId) &&
+        isOwner(existing().ownerId);
+
+      allow list: if isVerifiedUser() &&
+        existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(analysisId) &&
+        isVerifiedUser() &&
+        isValidSavedAnalysis(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isValidId(analysisId) &&
+        isOwner(existing().ownerId) &&
+        isValidSavedAnalysis(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'businessQuestion',
+            'hasAiAnalysis',
+            'likelyBusinessDomain',
+            'analysis',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'businessQuestion',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isValidId(analysisId) &&
+        isOwner(existing().ownerId);
+    }
+  }
+}

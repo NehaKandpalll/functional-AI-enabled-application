@@ -2,12 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  BookmarkCheck,
+  BookmarkPlus,
   CheckCircle2,
   Database,
   Download,
   FileSpreadsheet,
+  History,
   Loader2,
+  LogIn,
+  LogOut,
   Sparkles,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import {
@@ -18,7 +24,16 @@ import {
 import { ColumnProfileTab } from './components/ColumnProfileTab';
 import { DataQualityTab } from './components/DataQualityTab';
 import { OverviewTab } from './components/OverviewTab';
+import { useFirebaseAuth } from './contexts/AuthContext';
 import { BUILT_IN_SAMPLES } from './data/sampleDatasets';
+import {
+  deleteSavedAnalysis,
+  formatFirestoreQuotaOrError,
+  saveNewAnalysis,
+  subscribeUserAnalyses,
+  updateSavedAnalysisAi,
+  type SavedAnalysisRecord,
+} from './services/firestoreAnalyses';
 import type {
   DatasetProfile,
   GeminiAnalysisResult,
@@ -53,6 +68,16 @@ function getFileExtension(name: string): string {
 }
 
 export default function App() {
+  const {
+    user,
+    authReady,
+    signingIn,
+    authError,
+    signInWithGoogle,
+    signOutUser,
+    clearAuthError,
+  } = useFirebaseAuth();
+
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [isDragging, setIsDragging] = useState(false);
 
@@ -69,6 +94,13 @@ export default function App() {
   const [aiError, setAiError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<GeminiAnalysisResult | null>(null);
 
+  // Firebase saved analyses state
+  const [savedAnalyses, setSavedAnalyses] = useState<SavedAnalysisRecord[]>([]);
+  const [activeSavedId, setActiveSavedId] = useState<string | null>(null);
+  const [savingCloud, setSavingCloud] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudSuccess, setCloudSuccess] = useState<string | null>(null);
+
   const workerRef = useRef<Worker | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const requestIdRef = useRef(0);
@@ -80,6 +112,28 @@ export default function App() {
   const aiAbortRef = useRef<AbortController | null>(null);
   const businessQuestionRef = useRef(businessQuestion);
   businessQuestionRef.current = businessQuestion;
+
+  // Subscribe to owner-scoped Firestore saved analyses once auth is ready
+  const uid = user?.uid ?? null;
+  const emailVerified = Boolean(user?.emailVerified);
+  useEffect(() => {
+    if (!authReady || !uid || !emailVerified) {
+      setSavedAnalyses([]);
+      return;
+    }
+
+    const unsubscribe = subscribeUserAnalyses(
+      uid,
+      (records) => {
+        setSavedAnalyses(records);
+      },
+      (err) => {
+        setCloudError(formatFirestoreQuotaOrError(err));
+      },
+    );
+
+    return unsubscribe;
+  }, [authReady, uid, emailVerified]);
 
   const triggerAiAnalysis = useCallback(
     async (targetProfile: DatasetProfile, questionOverride?: string) => {
@@ -98,7 +152,8 @@ export default function App() {
           questionOverride ?? businessQuestionRef.current,
         );
 
-        const res = await fetch('/api/analyze', {
+        const baseUrl = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
+        const res = await fetch(`${baseUrl}/api/analyze`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(maskedPayload),
@@ -110,7 +165,9 @@ export default function App() {
           const msg =
             data && typeof data.error === 'string'
               ? data.error
-              : `Server returned status ${res.status}.`;
+              : res.status === 404
+                ? 'Analysis API endpoint (/api/analyze) was not found (404). Make sure the Express backend server is running and reload the preview.'
+                : `Server returned status ${res.status}.`;
           throw new Error(msg);
         }
 
@@ -213,6 +270,9 @@ export default function App() {
     setAiLoading(false);
     setParseError(null);
     setPendingWorkbook(null);
+    setActiveSavedId(null);
+    setCloudError(null);
+    setCloudSuccess(null);
     setActiveTab('overview');
   }, []);
 
@@ -322,6 +382,81 @@ export default function App() {
     [resetAllPreviousResults],
   );
 
+  const handleSaveToCloud = useCallback(async () => {
+    if (!user || !profile) return;
+    if (!user.emailVerified) {
+      setCloudError(
+        'Cloud saving requires a Google account with a verified email address.',
+      );
+      return;
+    }
+    setSavingCloud(true);
+    setCloudError(null);
+    setCloudSuccess(null);
+
+    try {
+      if (activeSavedId && analysis) {
+        await updateSavedAnalysisAi({
+          analysisId: activeSavedId,
+          businessQuestion,
+          analysis,
+        });
+        setCloudSuccess('Saved analysis updated in Firestore.');
+      } else {
+        const newId = await saveNewAnalysis({
+          user,
+          profile,
+          analysis,
+          businessQuestion,
+        });
+        setActiveSavedId(newId);
+        setCloudSuccess('Analysis saved to your account.');
+      }
+    } catch (err) {
+      setCloudError(formatFirestoreQuotaOrError(err));
+    } finally {
+      setSavingCloud(false);
+    }
+  }, [user, profile, activeSavedId, analysis, businessQuestion]);
+
+  const handleLoadSavedRecord = useCallback(
+    (record: SavedAnalysisRecord) => {
+      if (aiAbortRef.current) {
+        aiAbortRef.current.abort();
+        aiAbortRef.current = null;
+      }
+      setParsing(false);
+      setParseError(null);
+      setPendingWorkbook(null);
+      setAiLoading(false);
+      setAiError(null);
+      setCloudError(null);
+      setCloudSuccess(null);
+      setProfile(record.profile);
+      setAnalysis(record.analysis);
+      setBusinessQuestion(record.businessQuestion);
+      setActiveSavedId(record.id);
+      setActiveTab('overview');
+    },
+    [],
+  );
+
+  const handleDeleteSavedRecord = useCallback(
+    async (recordId: string) => {
+      setCloudError(null);
+      setCloudSuccess(null);
+      try {
+        await deleteSavedAnalysis(recordId);
+        if (activeSavedId === recordId) {
+          setActiveSavedId(null);
+        }
+      } catch (err) {
+        setCloudError(formatFirestoreQuotaOrError(err));
+      }
+    },
+    [activeSavedId],
+  );
+
   const onDrop = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -353,7 +488,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="p-4 space-y-5 flex-1">
+        <div className="p-4 space-y-5 flex-1 overflow-y-auto">
           {/* File Upload Dropzone */}
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
@@ -460,6 +595,89 @@ export default function App() {
               Profiling runs locally in your browser. Names, emails, phone numbers, and ID values are masked before sending summaries to Gemini.
             </p>
           </div>
+
+          {/* Saved Analyses History (Firebase Firestore) */}
+          <div className="pt-3 border-t border-slate-200">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <History className="w-3.5 h-3.5" />
+                Saved Analyses
+              </div>
+              {user && (
+                <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                  {savedAnalyses.length}
+                </span>
+              )}
+            </div>
+
+            {!user ? (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Sign in with Google to save dataset profiles and AI recommendations across sessions.
+                </p>
+                <button
+                  type="button"
+                  disabled={!authReady || signingIn}
+                  onClick={() => void signInWithGoogle()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {!authReady || signingIn ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <LogIn className="w-3.5 h-3.5" />
+                  )}
+                  {signingIn ? 'Signing in...' : 'Sign in with Google'}
+                </button>
+              </div>
+            ) : !user.emailVerified ? (
+              <p className="text-[11px] text-amber-700 leading-relaxed">
+                Signed in as {user.email || 'user'}, but cloud saves require a verified email address.
+              </p>
+            ) : savedAnalyses.length === 0 ? (
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                No saved analyses yet. Run an analysis and click Save Analysis to store it here.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {savedAnalyses.map((item) => {
+                  const selected = activeSavedId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => handleLoadSavedRecord(item)}
+                      className={`group flex items-start justify-between gap-2 border rounded-md px-2.5 py-2 cursor-pointer transition-colors ${
+                        selected
+                          ? 'border-blue-600 bg-blue-50/70'
+                          : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-mono font-medium text-slate-800 truncate">
+                          {item.fileName}
+                          {item.sheetName ? ` (${item.sheetName})` : ''}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
+                          {item.rowCount.toLocaleString()} × {item.columnCount}
+                          {item.hasAiAnalysis ? ' · AI ready' : ' · Profile only'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${item.fileName}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeleteSavedRecord(item.id);
+                        }}
+                        className="p-1 text-slate-400 hover:text-red-600 rounded shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -495,30 +713,83 @@ export default function App() {
             )}
           </div>
 
-          {profile && (
-            <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {profile && user && (
               <button
                 type="button"
-                onClick={() =>
-                  downloadMarkdownReport(profile, analysis, businessQuestion)
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={savingCloud}
+                onClick={() => void handleSaveToCloud()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
-                Report (.md)
+                {savingCloud ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : activeSavedId ? (
+                  <BookmarkCheck className="w-3.5 h-3.5" />
+                ) : (
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                )}
+                {activeSavedId ? 'Update Saved' : 'Save Analysis'}
               </button>
+            )}
+
+            {profile && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadMarkdownReport(profile, analysis, businessQuestion)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Report (.md)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadJsonReport(profile, analysis, businessQuestion)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export (.json)
+                </button>
+              </>
+            )}
+
+            {user ? (
+              <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
+                <span
+                  className="text-xs text-slate-600 max-w-[160px] truncate hidden sm:inline"
+                  title={user.email ?? undefined}
+                >
+                  {user.displayName || user.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign out
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={() =>
-                  downloadJsonReport(profile, analysis, businessQuestion)
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={!authReady || signingIn}
+                onClick={() => void signInWithGoogle()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
               >
-                <Download className="w-3.5 h-3.5" />
-                Export (.json)
+                {!authReady || signingIn ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <LogIn className="w-3.5 h-3.5" />
+                )}
+                {signingIn ? 'Signing in...' : 'Sign in with Google'}
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </header>
 
         {/* Tab Navigation */}
@@ -554,6 +825,42 @@ export default function App() {
 
         {/* Workspace Viewport */}
         <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto">
+          {/* Cloud / Auth feedback banners */}
+          {(authError || cloudError) && (
+            <div className="mb-4 border border-red-200 bg-white rounded-md px-4 py-3 flex items-start justify-between gap-3 text-xs text-red-700">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{authError || cloudError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  clearAuthError();
+                  setCloudError(null);
+                }}
+                className="text-slate-500 hover:text-slate-800 font-medium shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {cloudSuccess && (
+            <div className="mb-4 border border-emerald-200 bg-emerald-50/70 rounded-md px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-emerald-800">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{cloudSuccess}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloudSuccess(null)}
+                className="text-emerald-700 hover:underline font-medium shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {/* Parsing Indicator */}
           {parsing && (
             <div className="border border-slate-200 bg-white rounded-md p-8 text-center">
@@ -667,7 +974,7 @@ export default function App() {
                   <div className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                     <span>
-                      Validates every AI column reference against real headers
+                      Sign in with Google to save &amp; revisit analyses in Firestore
                     </span>
                   </div>
                 </div>

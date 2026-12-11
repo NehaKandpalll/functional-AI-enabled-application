@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile synced from Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "User display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Verified user email address (owner-only PII)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of first sign-in."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest profile sync."
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "SavedAnalysis": {
+      "title": "SavedAnalysis",
+      "description": "Saved deterministic dataset profile, quality diagnostics, and optional Gemini recommendations owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Original uploaded or sample filename."
+        },
+        "sheetName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Selected Excel worksheet name, or empty string."
+        },
+        "rowCount": {
+          "type": "integer",
+          "description": "Number of non-empty data rows."
+        },
+        "columnCount": {
+          "type": "integer",
+          "description": "Number of profiled columns."
+        },
+        "duplicateRowCount": {
+          "type": "integer",
+          "description": "Number of exact duplicate rows detected."
+        },
+        "businessQuestion": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000,
+          "description": "Optional business question entered by the user."
+        },
+        "hasAiAnalysis": {
+          "type": "boolean",
+          "description": "Whether Gemini recommendations are populated in the analysis map."
+        },
+        "likelyBusinessDomain": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Short domain label from Gemini analysis, or empty string."
+        },
+        "profile": {
+          "type": "object",
+          "description": "Deterministic DatasetProfile map (native Firestore Maps and bounded Lists)."
+        },
+        "analysis": {
+          "type": "object",
+          "description": "Schema-validated GeminiAnalysisResult map, or empty map when pending."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "fileName",
+        "sheetName",
+        "rowCount",
+        "columnCount",
+        "duplicateRowCount",
+        "businessQuestion",
+        "hasAiAnalysis",
+        "likelyBusinessDomain",
+        "profile",
+        "analysis",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profiles for Google-authenticated users."
+    },
+    "/analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/SavedAnalysis" },
+      "description": "Owner-scoped saved dataset profiles and Gemini analytics recommendations."
+    }
+  }
+}
